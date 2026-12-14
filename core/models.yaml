@@ -20,6 +20,12 @@ models:
     api_base: https://chatgpt.com/backend-api/codex
     authorization: chatgpt
 
+  - id: gpt-6.3-astra
+    mode: responses
+    upstream_model: gpt-6.3-astra
+    api_base: https://chatgpt.com/backend-api/codex
+    authorization: chatgpt
+
   - id: opencode-go/deepseek-v4.1-flash
     mode: responses
     upstream_model: deepseek-v4.1-flash

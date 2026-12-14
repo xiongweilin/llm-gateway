@@ -1,7 +1,7 @@
 # 同步 Codex 模型目录与 Gateway GPT 路由。
 #
 # 默认行为：
-# - 从官方 Codex 源码模型目录发现最新 sol/terra/luna；
+# - 从官方 Codex 源码模型目录发现最新 sol/terra/luna/astra；
 # - Codex 运行时缓存、显示目录和 Gateway 路由只保留各系列最新版本；
 # - 仅保留显式启用的 supplemental models；
 # - 清理其他模型，保持固定顺序并去重；
@@ -23,6 +23,9 @@ $ErrorActionPreference = "Stop"
 
 # 模型 ID 在运行时从官方 Codex 源码 catalog 中发现。
 $AllowedModelSlugs = @()
+$OfficialModelFamilies = @("sol", "terra", "luna", "astra")
+$OfficialModelSlugPattern = '^gpt-(?<version>\d+(?:\.\d+)*)-(?<family>' + ($OfficialModelFamilies -join '|') + ')$'
+
 $OfficialModelContextWindowOverrides = @{
     # 在未来模型版本更新时保留请求的 Codex 上下文大小。
     "sol" = 1050000
@@ -178,10 +181,7 @@ function Get-LatestOfficialModelSlugs {
 
     $latest = @{}
     foreach ($model in $Catalog.models) {
-        $match = [regex]::Match(
-            [string]$model.slug,
-            '^gpt-(?<version>\d+(?:\.\d+)*?)-(?<family>sol|terra|luna)$'
-        )
+        $match = [regex]::Match([string]$model.slug, $OfficialModelSlugPattern)
         if (-not $match.Success) { continue }
         if ([string]$model.visibility -cne "list" -or $model.supported_in_api -ne $true) {
             continue
@@ -209,12 +209,12 @@ function Get-LatestOfficialModelSlugs {
         }
     }
 
-    foreach ($family in @("sol", "terra", "luna")) {
+    foreach ($family in $OfficialModelFamilies) {
         if (-not $latest.ContainsKey($family)) {
             throw "Official Codex model catalog has no visible, API-supported gpt-$family model"
         }
+        $latest[$family].Slug
     }
-    return @($latest["sol"].Slug, $latest["terra"].Slug, $latest["luna"].Slug)
 }
 
 function Set-ModelProperty {
@@ -439,7 +439,7 @@ function Get-ManagedDisplayCatalogModels {
             $existingModels | Where-Object { [string]$_.slug -ceq $slug }
         ) | Select-Object -First 1
         if ($null -eq $displayModel) {
-            $family = if ($slug -match '-sol$') { 'sol' } elseif ($slug -match '-terra$') { 'terra' } else { 'luna' }
+            $family = [regex]::Match($slug, $OfficialModelSlugPattern).Groups["family"].Value
             $displayModel = @(
                 $existingModels | Where-Object {
                     [string]$_.slug -match "^gpt-\d+(?:\.\d+)*-$family$"
@@ -605,10 +605,7 @@ function Get-GatewayModelsPlan {
         $blockLines = @($lines[$start..$end])
         $idMatch = [regex]::Match($blockLines[0], '^\s{2}- id:\s*(?<id>\S+)\s*$')
         if (-not $idMatch.Success) { throw "无法解析 Gateway 模型路由行: $($blockLines[0])" }
-        $familyMatch = [regex]::Match(
-            $idMatch.Groups["id"].Value,
-            '^gpt-(?<version>\d+(?:\.\d+)*)-(?<family>sol|terra|luna)$'
-        )
+        $familyMatch = [regex]::Match($idMatch.Groups["id"].Value, $OfficialModelSlugPattern)
         $family = if ($familyMatch.Success) { $familyMatch.Groups["family"].Value } else { $null }
         $blocks.Add([pscustomobject]@{
             Id = $idMatch.Groups["id"].Value
@@ -618,14 +615,14 @@ function Get-GatewayModelsPlan {
         })
     }
 
-    $latestByFamily = @{
-        sol = ($LatestSlugs | Where-Object { $_ -match '-sol$' } | Select-Object -First 1)
-        terra = ($LatestSlugs | Where-Object { $_ -match '-terra$' } | Select-Object -First 1)
-        luna = ($LatestSlugs | Where-Object { $_ -match '-luna$' } | Select-Object -First 1)
+    $latestByFamily = @{}
+    foreach ($slug in $LatestSlugs) {
+        $family = [regex]::Match($slug, $OfficialModelSlugPattern).Groups["family"].Value
+        $latestByFamily[$family] = $slug
     }
     $selectedIndexByFamily = @{}
     $retiredIds = [System.Collections.Generic.List[string]]::new()
-    foreach ($family in @("sol", "terra", "luna")) {
+    foreach ($family in $OfficialModelFamilies) {
         $candidates = @(
             for ($index = 0; $index -lt $blocks.Count; $index++) {
                 if ($blocks[$index].Family -ceq $family) {
@@ -714,7 +711,7 @@ function Get-GatewayModelsPlan {
         Content = $newContent
         Changed = $newContent -cne $Content
         CurrentGptIds = @($blocks | Where-Object { $null -ne $_.Family } | ForEach-Object { $_.Id })
-        LatestIds = @($latestByFamily.sol, $latestByFamily.terra, $latestByFamily.luna)
+        LatestIds = $LatestSlugs
         RetiredIds = $retiredIds.ToArray()
         RouteIds = $routeIds.ToArray()
     }
@@ -763,7 +760,7 @@ function Get-AllowedModelSlugs {
     }
 
     if ($models.Count -ne $AllowedModelSlugs.Count) {
-        throw "Official Codex model catalog 未包含完整的 sol/terra/luna 模型集合"
+        throw "Official Codex model catalog 未包含完整的模型系列：$($OfficialModelFamilies -join ', ')"
     }
     return $models.ToArray()
 }
